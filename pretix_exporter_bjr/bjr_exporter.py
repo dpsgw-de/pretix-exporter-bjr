@@ -3,7 +3,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from django import forms
-from django.db.models import F, OuterRef, Subquery, Sum
+from django.db.models import F, OuterRef, Prefetch, Subquery, Sum
 from django.utils.formats import date_format
 from django.utils.translation import pgettext_lazy
 
@@ -191,7 +191,18 @@ class BjrExporter(MultiSheetListExporter):
 
         qs = base_qs.select_related(
             'order', 'refers'
-        ).prefetch_related('order__payments').annotate(
+        ).prefetch_related(
+            'order__payments',
+            Prefetch(
+                'lines',
+                queryset=InvoiceLine.objects.filter(
+                    item__admission=True,
+                ).exclude(
+                    gross_value=0,
+                ),
+                to_attr='admission_lines',
+            ),
+        ).annotate(
             total_gross=Subquery(
                 InvoiceLine.objects.filter(
                     invoice=OuterRef('pk')
@@ -212,11 +223,25 @@ class BjrExporter(MultiSheetListExporter):
         for ids in chunked_iterable(all_ids, 1000):
             invs = sorted(qs.filter(id__in=ids), key=lambda k: ids.index(k.pk))
             for i in invs:
+                attendees = list(dict.fromkeys(
+                    line.attendee_name
+                    for line in i.admission_lines
+                    if line.attendee_name
+                ))
+
+                anmerkung = (
+                    "Stornierung von " + i.refers.full_invoice_no
+                    if i.is_cancellation and i.refers
+                    else "TN-Beiträge für " + ", ".join(attendees)
+                    if attendees
+                    else ""
+                )
+
                 yield [
                     i.full_invoice_no,
                     date_format(i.date, "SHORT_DATE_FORMAT"),
                     i.invoice_to_company or i.invoice_to_name,
                     "",
                     i.total_gross if i.total_gross else Decimal('0.00'),
-                    "Stornierung von " + i.refers.full_invoice_no if i.is_cancellation and i.refers else "",
+                    anmerkung,
                 ]
